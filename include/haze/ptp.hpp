@@ -34,6 +34,34 @@ namespace haze {
         PtpUsbBulkContainerType_Event     = 0x0004,
     };
 
+    enum MtpClassRequest : u8 {
+        MtpClassRequest_Cancel          = 0x64,
+        MtpClassRequest_GetExtEventData = 0x65,
+        MtpClassRequest_DeviceReset     = 0x66,
+        MtpClassRequest_GetDeviceStatus = 0x67,
+    };
+
+    struct UsbCtrlRequest {
+        u8 bRequestType;
+        u8 bRequest;
+        u16 wValue;
+        u16 wIndex;
+        u16 wLength;
+    };
+    static_assert(sizeof(UsbCtrlRequest) == 8);
+
+    struct __attribute__((packed)) MtpCancelRequestData {
+        u16 cancellation_code;
+        u32 transaction_id;
+    };
+    static_assert(sizeof(MtpCancelRequestData) == 6);
+
+    struct __attribute__((packed)) MtpDeviceStatusData {
+        u16 length;
+        u16 code;
+    };
+    static_assert(sizeof(MtpDeviceStatusData) == 4);
+
     enum PtpOperationCode : u16 {
         PtpOperationCode_Undefined                    = 0x1000,
         PtpOperationCode_GetDeviceInfo                = 0x1001,

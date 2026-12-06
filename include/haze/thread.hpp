@@ -7,6 +7,11 @@ namespace sphaira::utils {
 
 using Result = ams::Result;
 
+// Lower numerical values are higher priority on Horizon OS (main UI is 0x2C, workers are 0x3B).
+constexpr int MtpCtrlThreadPriority = 0x2A;
+constexpr int MtpReadThreadPriority = 0x2B;
+constexpr int MtpMainThreadPriority = 0x2D;
+
 inline Result CreateThread(Thread *t, ThreadFunc entry, void *arg, size_t stack_sz = 1024*128, int prio = 0x3B) {
     u64 core_mask = 0;
     R_TRY(svcGetInfo(&core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0));

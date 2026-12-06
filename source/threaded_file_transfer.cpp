@@ -15,6 +15,13 @@ namespace {
 
 constexpr u64 BUFFER_SIZE_ALLOC = std::max(BUFFER_SIZE_READ, BUFFER_SIZE_WRITE);
 
+void ShrinkBufferIfOversized(std::vector<u8>& buf, u64 target_size) {
+    if (buf.capacity() > target_size * 2) {
+        std::vector<u8>{}.swap(buf);
+        buf.reserve(target_size);
+    }
+}
+
 struct ScopedMutex {
     ScopedMutex(Mutex* mutex) : m_mutex{mutex} {
         mutexLock(m_mutex);
@@ -255,6 +262,7 @@ Result ThreadData::readFuncInternal() {
         if (slow_mode && buf.size() >= max_slow_buf_size) {
             R_TRY(this->SetWriteBuf(buf, buf.size()));
             buf.clear();
+            ShrinkBufferIfOversized(buf, this->read_buffer_size);
             if (!this->write_running || R_FAILED(this->GetResults())) {
                 break;
             }
@@ -275,12 +283,19 @@ Result ThreadData::readFuncInternal() {
         } else if (slow_mode && !is_write_full) {
             slow_mode = false;
             haze::log_write("ReadFunc: switching to fast mode\n");
+            if (!buf.empty()) {
+                R_TRY(this->SetWriteBuf(buf, buf.size()));
+                buf.clear();
+                ShrinkBufferIfOversized(buf, this->read_buffer_size);
+                continue;
+            }
         }
 
         s64 read_size = this->read_buffer_size;
         if (slow_mode) {
-            // reduce transfer rate in order to prevent windows from freezing.
-            read_size = 2048; // UsbBulkSlowModePacketBufferSize.
+            // Drain fast enough that Windows Bulk OUT IRPs (256 KiB - 1 MiB) complete
+            // well before host timeouts, stepping down once past half the slow-mode cap.
+            read_size = (buf.size() < max_slow_buf_size / 2) ? static_cast<s64>(32ULL * 1024) : static_cast<s64>(16ULL * 1024);
         }
 
         const auto buf_offset = buf.size();
@@ -299,6 +314,7 @@ Result ThreadData::readFuncInternal() {
         if (!slow_mode) {
             R_TRY(this->SetWriteBuf(buf, buf.size()));
             buf.clear();
+            ShrinkBufferIfOversized(buf, this->read_buffer_size);
         }
     }
 
@@ -331,6 +347,7 @@ Result ThreadData::writeFuncInternal() {
 
         R_TRY(this->wfunc(buf.data(), this->write_offset, buf.size()));
         this->write_offset += size;
+        ShrinkBufferIfOversized(buf, this->read_buffer_size);
     }
 
     R_SUCCEED();
@@ -384,7 +401,7 @@ Result TransferInternal(s64 size, const ReadCallback& rfunc, const WriteCallback
         ThreadData t_data{uevent, size, rfunc, wfunc, buffer_size};
 
         Thread t_read{};
-        R_TRY(utils::CreateThread(&t_read, readFunc, std::addressof(t_data)));
+        R_TRY(utils::CreateThread(&t_read, readFunc, std::addressof(t_data), 1024 * 128, utils::MtpReadThreadPriority));
         ON_SCOPE_EXIT { threadClose(&t_read); };
 
         Thread t_write{};

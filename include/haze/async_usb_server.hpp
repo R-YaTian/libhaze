@@ -39,6 +39,9 @@ namespace haze {
                 u32 size_transferred;
                 R_RETURN(this->TransferPacketImpl(false, page, size, std::addressof(size_transferred)));
             }
+
+            void ClearCancelRequest() const;
+            void ClearResetRequest() const;
     };
 
 }
