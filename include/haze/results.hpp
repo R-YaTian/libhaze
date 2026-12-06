@@ -42,5 +42,7 @@ namespace haze {
     R_DEFINE_ERROR_RESULT(DepthSpecified,        18);
     R_DEFINE_ERROR_RESULT(BufferNotAligned,      19);
     R_DEFINE_ERROR_RESULT(DeviceBusy,            20);
+    R_DEFINE_ERROR_RESULT(TransactionCancelled,  21);
+    R_DEFINE_ERROR_RESULT(DeviceReset,           22);
 
 }
