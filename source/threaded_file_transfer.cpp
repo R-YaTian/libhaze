@@ -258,11 +258,16 @@ Result ThreadData::readFuncInternal() {
     buf.reserve(this->read_buffer_size);
     bool slow_mode{};
 
+    auto flush_buf = [&]() -> Result {
+        R_TRY(this->SetWriteBuf(buf, buf.size()));
+        buf.clear();
+        ShrinkBufferIfOversized(buf, this->read_buffer_size);
+        R_SUCCEED();
+    };
+
     while (this->read_offset < this->write_size && R_SUCCEEDED(this->GetResults()) && this->write_running) {
         if (slow_mode && buf.size() >= max_slow_buf_size) {
-            R_TRY(this->SetWriteBuf(buf, buf.size()));
-            buf.clear();
-            ShrinkBufferIfOversized(buf, this->read_buffer_size);
+            R_TRY(flush_buf());
             if (!this->write_running || R_FAILED(this->GetResults())) {
                 break;
             }
@@ -284,9 +289,7 @@ Result ThreadData::readFuncInternal() {
             slow_mode = false;
             haze::log_write("ReadFunc: switching to fast mode\n");
             if (!buf.empty()) {
-                R_TRY(this->SetWriteBuf(buf, buf.size()));
-                buf.clear();
-                ShrinkBufferIfOversized(buf, this->read_buffer_size);
+                R_TRY(flush_buf());
                 continue;
             }
         }
@@ -312,9 +315,7 @@ Result ThreadData::readFuncInternal() {
 
         // when we have left slow mode, flush.
         if (!slow_mode) {
-            R_TRY(this->SetWriteBuf(buf, buf.size()));
-            buf.clear();
-            ShrinkBufferIfOversized(buf, this->read_buffer_size);
+            R_TRY(flush_buf());
         }
     }
 
@@ -363,7 +364,7 @@ void writeFunc(void* d) {
     t->SetWriteResult(t->writeFuncInternal());
 }
 
-Result TransferInternal(s64 size, const ReadCallback& rfunc, const WriteCallback& wfunc, u64 buffer_size, Mode mode) {
+Result TransferInternal(s64 size, const ReadCallback& rfunc, const WriteCallback& wfunc, u64 buffer_size, Mode mode, int read_prio, int write_prio) {
     if (mode == Mode::SingleThreadedIfSmaller) {
         if ((u64)size <= buffer_size) {
             mode = Mode::SingleThreaded;
@@ -401,11 +402,11 @@ Result TransferInternal(s64 size, const ReadCallback& rfunc, const WriteCallback
         ThreadData t_data{uevent, size, rfunc, wfunc, buffer_size};
 
         Thread t_read{};
-        R_TRY(utils::CreateThread(&t_read, readFunc, std::addressof(t_data), 1024 * 128, utils::MtpReadThreadPriority));
+        R_TRY(utils::CreateThread(&t_read, readFunc, std::addressof(t_data), 1024 * 128, read_prio));
         ON_SCOPE_EXIT { threadClose(&t_read); };
 
         Thread t_write{};
-        R_TRY(utils::CreateThread(&t_write, writeFunc, std::addressof(t_data)));
+        R_TRY(utils::CreateThread(&t_write, writeFunc, std::addressof(t_data), 1024 * 128, write_prio));
         ON_SCOPE_EXIT { threadClose(&t_write); };
 
         R_TRY(threadStart(std::addressof(t_read)));
@@ -437,8 +438,8 @@ Result TransferInternal(s64 size, const ReadCallback& rfunc, const WriteCallback
 
 } // namespace
 
-Result Transfer(s64 size, const ReadCallback& rfunc, const WriteCallback& wfunc, u64 buffer_size, Mode mode) {
-    return TransferInternal(size, rfunc, wfunc, buffer_size, mode);
+Result Transfer(s64 size, const ReadCallback& rfunc, const WriteCallback& wfunc, u64 buffer_size, Mode mode, int read_prio, int write_prio) {
+    return TransferInternal(size, rfunc, wfunc, buffer_size, mode, read_prio, write_prio);
 }
 
 } // namespace::thread

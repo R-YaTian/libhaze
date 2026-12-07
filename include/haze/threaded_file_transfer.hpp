@@ -25,6 +25,6 @@ using ReadCallback = std::function<Result(void* data, s64 off, s64 size, u64* by
 using WriteCallback = std::function<Result(const void* data, s64 off, s64 size)>;
 
 // reads data from rfunc into wfunc.
-Result Transfer(s64 size, const ReadCallback& rfunc, const WriteCallback& wfunc, u64 buffer_size, Mode mode = Mode::MultiThreaded);
+Result Transfer(s64 size, const ReadCallback& rfunc, const WriteCallback& wfunc, u64 buffer_size, Mode mode = Mode::MultiThreaded, int read_prio = 0x3B, int write_prio = 0x3B);
 
 } // namespace sphaira::thread

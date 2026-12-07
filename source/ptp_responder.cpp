@@ -85,7 +85,63 @@ namespace haze {
             this->ForceCloseSession();
         };
 
-        R_TRY_CATCH(this->HandleRequestImpl()) {
+        auto handle_request_inner = [&]() -> Result {
+            R_TRY_CATCH(this->HandleRequestImpl()) {
+                R_CATCH(haze::ResultUnknownRequestType) {
+                    log_write("Error: Unknown request type: 0x%04x\n", m_request_header.type);
+                    R_TRY(this->WriteResponse(PtpResponseCode_GeneralError));
+                }
+                R_CATCH(haze::ResultSessionNotOpen) {
+                    log_write("Error: Session not open.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_SessionNotOpen));
+                }
+                R_CATCH(haze::ResultOperationNotSupported) {
+                    log_write("Error: Operation not supported: 0x%04x\n", m_request_header.code);
+                    R_TRY(this->WriteResponse(PtpResponseCode_OperationNotSupported));
+                }
+                R_CATCH(haze::ResultInvalidStorageId) {
+                    log_write("Error: Invalid storage ID.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_InvalidStorageId));
+                }
+                R_CATCH(haze::ResultInvalidObjectId) {
+                    log_write("Error: Invalid object ID.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_InvalidObjectHandle));
+                }
+                R_CATCH(haze::ResultUnknownPropertyCode) {
+                    log_write("Error: Unknown property code.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_MtpObjectPropNotSupported));
+                }
+                R_CATCH(haze::ResultInvalidPropertyValue) {
+                    log_write("Error: Invalid property value.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_MtpInvalidObjectPropValue));
+                }
+                R_CATCH(haze::ResultGroupSpecified) {
+                    log_write("Error: Specification by group unsupported.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_MtpSpecificationByGroupUnsupported));
+                }
+                R_CATCH(haze::ResultDepthSpecified) {
+                    log_write("Error: Specification by depth unsupported.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_MtpSpecificationByDepthUnsupported));
+                }
+                R_CATCH(haze::ResultInvalidArgument) {
+                    log_write("Error: Invalid argument.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_GeneralError));
+                }
+                R_CATCH(haze::ResultDeviceBusy) {
+                    log_write("Error: Device busy.\n");
+                    R_TRY(this->WriteResponse(PtpResponseCode_DeviceBusy));
+                }
+                R_CATCH_MODULE(fs) {
+                    /* Errors from fs are typically recoverable. */
+                    log_write("Filesystem error: 0x%08x\n", R_CURRENT_RESULT.GetValue());
+                    R_TRY(this->WriteResponse(PtpResponseCode_GeneralError));
+                }
+            } R_END_TRY_CATCH;
+
+            R_SUCCEED();
+        };
+
+        R_TRY_CATCH(handle_request_inner()) {
             R_CATCH(haze::ResultTransactionCancelled) {
                 log_write("Transaction cancelled via USB control request.\n");
                 m_usb_server.ClearCancelRequest();
@@ -94,58 +150,8 @@ namespace haze {
             R_CATCH(haze::ResultDeviceReset) {
                 log_write("Device reset via USB control request.\n");
                 this->ForceCloseSession();
-                m_usb_server.ClearCancelRequest();
                 m_usb_server.ClearResetRequest();
                 R_SUCCEED();
-            }
-            R_CATCH(haze::ResultUnknownRequestType) {
-                log_write("Error: Unknown request type: 0x%04x\n", m_request_header.type);
-                R_TRY(this->WriteResponse(PtpResponseCode_GeneralError));
-            }
-            R_CATCH(haze::ResultSessionNotOpen) {
-                log_write("Error: Session not open.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_SessionNotOpen));
-            }
-            R_CATCH(haze::ResultOperationNotSupported) {
-                log_write("Error: Operation not supported: 0x%04x\n", m_request_header.code);
-                R_TRY(this->WriteResponse(PtpResponseCode_OperationNotSupported));
-            }
-            R_CATCH(haze::ResultInvalidStorageId) {
-                log_write("Error: Invalid storage ID.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_InvalidStorageId));
-            }
-            R_CATCH(haze::ResultInvalidObjectId) {
-                log_write("Error: Invalid object ID.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_InvalidObjectHandle));
-            }
-            R_CATCH(haze::ResultUnknownPropertyCode) {
-                log_write("Error: Unknown property code.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_MtpObjectPropNotSupported));
-            }
-            R_CATCH(haze::ResultInvalidPropertyValue) {
-                log_write("Error: Invalid property value.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_MtpInvalidObjectPropValue));
-            }
-            R_CATCH(haze::ResultGroupSpecified) {
-                log_write("Error: Specification by group unsupported.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_MtpSpecificationByGroupUnsupported));
-            }
-            R_CATCH(haze::ResultDepthSpecified) {
-                log_write("Error: Specification by depth unsupported.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_MtpSpecificationByDepthUnsupported));
-            }
-            R_CATCH(haze::ResultInvalidArgument) {
-                log_write("Error: Invalid argument.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_GeneralError));
-            }
-            R_CATCH(haze::ResultDeviceBusy) {
-                log_write("Error: Device busy.\n");
-                R_TRY(this->WriteResponse(PtpResponseCode_DeviceBusy));
-            }
-            R_CATCH_MODULE(fs) {
-                /* Errors from fs are typically recoverable. */
-                log_write("Filesystem error: 0x%08x\n", R_CURRENT_RESULT.GetValue());
-                R_TRY(this->WriteResponse(PtpResponseCode_GeneralError));
             }
         } R_END_TRY_CATCH;
 
