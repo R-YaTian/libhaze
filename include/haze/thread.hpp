@@ -11,8 +11,9 @@ using Result = ams::Result;
 constexpr int MtpCtrlThreadPriority = 0x2A;
 constexpr int MtpIoThreadPriority   = 0x2B;
 constexpr int MtpMainThreadPriority = 0x2D;
+constexpr int DefaultThreadPriority = 0x3B;
 
-inline Result CreateThread(Thread *t, ThreadFunc entry, void *arg, size_t stack_sz = 1024*128, int prio = 0x3B) {
+inline Result CreateThread(Thread *t, ThreadFunc entry, void *arg, size_t stack_sz = 1024*128, int prio = DefaultThreadPriority) {
     u64 core_mask = 0;
     R_TRY(svcGetInfo(&core_mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0));
     R_TRY(threadCreate(t, entry, arg, nullptr, stack_sz, prio, -2));

@@ -372,7 +372,7 @@ namespace haze {
                 R_TRY(db.AddBuffer((const u8*)data, size));
                 WriteCallbackProgress(CallbackType_ReadProgress, off, size);
                 R_SUCCEED();
-            }, sphaira::thread::BUFFER_SIZE_READ, sphaira::thread::Mode::SingleThreadedIfSmaller, 0x3B, sphaira::utils::MtpIoThreadPriority
+            }, sphaira::thread::BUFFER_SIZE_READ, sphaira::thread::Mode::SingleThreadedIfSmaller, sphaira::utils::DefaultThreadPriority, sphaira::utils::MtpIoThreadPriority
         ));
 
         /* Flush the data response. */
@@ -598,7 +598,7 @@ namespace haze {
                 WriteCallbackProgress(CallbackType_WriteProgress, off, size);
                 offset += size;
                 R_SUCCEED();
-            }, sphaira::thread::BUFFER_SIZE_WRITE, sphaira::thread::Mode::MultiThreaded, sphaira::utils::MtpIoThreadPriority, 0x3B
+            }, sphaira::thread::BUFFER_SIZE_WRITE, sphaira::thread::Mode::MultiThreaded, sphaira::utils::MtpIoThreadPriority, sphaira::utils::DefaultThreadPriority
         );
         if (R_FAILED(transfer_rc)) {
             if (file_open && offset < expected_file_size) {

@@ -72,6 +72,7 @@ namespace haze {
 
             /* Request handling. */
             Result HandleRequest();
+            Result HandleRequestWithResponses();
             Result HandleRequestImpl();
             Result HandleCommandRequest(PtpDataParser &dp);
             void ForceCloseSession();
