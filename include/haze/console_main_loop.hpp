@@ -51,7 +51,7 @@ namespace haze {
                 log_write("Added cancel event to reactor\n");
 
                 /* Create and start thread. */
-                R_DISCARD(sphaira::utils::CreateThread(&m_thread, thread_func, this));
+                R_DISCARD(sphaira::utils::CreateThread(&m_thread, thread_func, this, 1024*128, sphaira::utils::MtpMainThreadPriority));
                 threadStart(&m_thread);
                 log_write("Started main loop thread\n");
             }

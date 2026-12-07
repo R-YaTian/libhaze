@@ -85,6 +85,24 @@ namespace haze {
             this->ForceCloseSession();
         };
 
+        R_TRY_CATCH(this->HandleRequestWithResponses()) {
+            R_CATCH(haze::ResultTransactionCancelled) {
+                log_write("Transaction cancelled via USB control request.\n");
+                m_usb_server.ClearCancelRequest();
+                R_SUCCEED();
+            }
+            R_CATCH(haze::ResultDeviceReset) {
+                log_write("Device reset via USB control request.\n");
+                this->ForceCloseSession();
+                m_usb_server.ClearResetRequest();
+                R_SUCCEED();
+            }
+        } R_END_TRY_CATCH;
+
+        R_SUCCEED();
+    }
+
+    Result PtpResponder::HandleRequestWithResponses() {
         R_TRY_CATCH(this->HandleRequestImpl()) {
             R_CATCH(haze::ResultUnknownRequestType) {
                 log_write("Error: Unknown request type: 0x%04x\n", m_request_header.type);

@@ -25,6 +25,8 @@ namespace haze {
 
     Result AsyncUsbServer::Initialize(const UsbCommsInterfaceInfo *interface_info, u16 id_vendor, u16 id_product, EventReactor *reactor) {
         m_reactor = reactor;
+        m_observed_cancel_epoch = 0;
+        m_observed_reset_epoch = 0;
 
         /* Set up a new USB session. */
         R_TRY(g_usb_session.Initialize(interface_info, id_vendor, id_product));
@@ -36,9 +38,33 @@ namespace haze {
         g_usb_session.Finalize();
     }
 
+    void AsyncUsbServer::ClearCancelRequest() const {
+        g_usb_session.AcknowledgeCancel(m_observed_cancel_epoch);
+    }
+
+    void AsyncUsbServer::ClearResetRequest() const {
+        g_usb_session.AcknowledgeCancel(m_observed_cancel_epoch);
+        g_usb_session.AcknowledgeReset(m_observed_reset_epoch);
+    }
+
+    Result AsyncUsbServer::CheckControlRequests() const {
+        if (g_usb_session.IsResetRequested()) {
+            m_observed_cancel_epoch = g_usb_session.GetCancelEpoch();
+            m_observed_reset_epoch = g_usb_session.GetResetEpoch();
+            R_THROW(haze::ResultDeviceReset());
+        }
+        if (g_usb_session.IsCancelRequested()) {
+            m_observed_cancel_epoch = g_usb_session.GetCancelEpoch();
+            R_THROW(haze::ResultTransactionCancelled());
+        }
+        R_SUCCEED();
+    }
+
     Result AsyncUsbServer::TransferPacketImpl(bool read, void *page, u32 size, u32 *out_size_transferred) const {
         u32 urb_id;
         s32 waiter_idx;
+
+        R_TRY(this->CheckControlRequests());
 
         /* If we're not configured yet, wait to become configured first. */
         if (!g_usb_session.GetConfigured()) {
@@ -55,13 +81,21 @@ namespace haze {
         log_write("%s %u bytes\n", read ? "Reading" : "Writing", size);
         R_TRY(g_usb_session.TransferAsync(ep, page, size, std::addressof(urb_id)));
 
+        if (g_usb_session.IsResetRequested() || g_usb_session.IsCancelRequested()) {
+            R_DISCARD(g_usb_session.CancelEndpoint(ep));
+        }
+
         /* Try to wait for the event. */
         log_write("Waiting for transfer completion...\n");
         R_TRY(m_reactor->WaitFor(std::addressof(waiter_idx), waiterForEvent(g_usb_session.GetCompletionEvent(ep))));
         log_write("Woke up from transfer wait\n");
 
         /* Return what we transferred. */
-        R_RETURN(g_usb_session.GetTransferResult(ep, urb_id, out_size_transferred));
+        const Result rc = g_usb_session.GetTransferResult(ep, urb_id, out_size_transferred);
+        if (R_FAILED(rc)) {
+            R_TRY(this->CheckControlRequests());
+        }
+        R_RETURN(rc);
     }
 
 }
