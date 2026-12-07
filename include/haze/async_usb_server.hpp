@@ -23,6 +23,8 @@ namespace haze {
     class AsyncUsbServer final {
         private:
             EventReactor *m_reactor;
+            mutable u32 m_observed_cancel_epoch{0};
+            mutable u32 m_observed_reset_epoch{0};
         public:
             constexpr explicit AsyncUsbServer() : m_reactor() { /* ... */ }
 
@@ -30,6 +32,7 @@ namespace haze {
             void Finalize();
         private:
             Result TransferPacketImpl(bool read, void *page, u32 size, u32 *out_size_transferred) const;
+            Result CheckControlRequests() const;
         public:
             Result ReadPacket(void *page, u32 size, u32 *out_size_transferred) const {
                 R_RETURN(this->TransferPacketImpl(true, page, size, out_size_transferred));

@@ -242,36 +242,51 @@ namespace haze {
 
         if (hosversionAtLeast(5, 0, 0)) {
             R_TRY(this->Initialize5x(info));
-            R_TRY(usbDsEnable());
+            R_TRY(this->StartCtrlThread());
+            if (const Result rc = usbDsEnable(); R_FAILED(rc)) {
+                this->StopCtrlThread();
+                R_RETURN(rc);
+            }
         } else {
             R_TRY(this->Initialize1x(info));
+            R_TRY(this->StartCtrlThread());
         }
-
-        R_TRY(this->StartCtrlThread());
 
         R_SUCCEED();
     }
 
-    void UsbSession::Finalize() {
+    void UsbSession::StopCtrlThread() {
         if (m_ctrl_thread_running) {
             ueventSignal(std::addressof(m_ctrl_stop_event));
             threadWaitForExit(std::addressof(m_ctrl_thread));
             threadClose(std::addressof(m_ctrl_thread));
             m_ctrl_thread_running = false;
         }
+    }
 
-        m_cancel_requested.store(false, std::memory_order_release);
-        m_reset_requested.store(false, std::memory_order_release);
-        m_cancel_transaction_id.store(0, std::memory_order_release);
+    void UsbSession::AdvanceHandledEpoch(std::atomic<u32> &handled, u32 epoch) {
+        u32 cur = handled.load(std::memory_order_acquire);
+        while (cur < epoch && !handled.compare_exchange_weak(cur, epoch, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        }
+    }
+
+    void UsbSession::Finalize() {
+        this->StopCtrlThread();
+
+        m_cancel_epoch.store(0, std::memory_order_release);
+        m_cancel_handled_epoch.store(0, std::memory_order_release);
+        m_reset_epoch.store(0, std::memory_order_release);
+        m_reset_handled_epoch.store(0, std::memory_order_release);
         m_interface = nullptr;
         std::fill(std::begin(m_endpoints), std::end(m_endpoints), nullptr);
         usbDsExit();
     }
 
     Result UsbSession::StartCtrlThread() {
-        m_cancel_requested.store(false, std::memory_order_release);
-        m_reset_requested.store(false, std::memory_order_release);
-        m_cancel_transaction_id.store(0, std::memory_order_release);
+        m_cancel_epoch.store(0, std::memory_order_release);
+        m_cancel_handled_epoch.store(0, std::memory_order_release);
+        m_reset_epoch.store(0, std::memory_order_release);
+        m_reset_handled_epoch.store(0, std::memory_order_release);
 
         ueventCreate(std::addressof(m_ctrl_stop_event), false);
         R_TRY(sphaira::utils::CreateThread(std::addressof(m_ctrl_thread), CtrlThreadFunc, this, 32 * 1024, sphaira::utils::MtpCtrlThreadPriority));
@@ -322,38 +337,51 @@ namespace haze {
             ? std::addressof(m_interface->CtrlInCompletionEvent)
             : std::addressof(m_interface->CtrlOutCompletionEvent);
 
-        s32 waiter_idx = -1;
-        const Waiter waiters[] = {
-            waiterForUEvent(std::addressof(m_ctrl_stop_event)),
-            waiterForEvent(comp_event),
-        };
+        const u64 deadline = armGetSystemTick() + armNsToTicks(2'000'000'000ULL);
+        while (true) {
+            const u64 now = armGetSystemTick();
+            if (now >= deadline) {
+                R_THROW(MAKERESULT(Module_Libnx, LibnxError_Timeout));
+            }
 
-        const Result wait_rc = waitObjects(std::addressof(waiter_idx), waiters, 2, 2'000'000'000ULL);
-        R_UNLESS(R_SUCCEEDED(wait_rc), wait_rc);
-        if (waiter_idx == 0) {
-            R_THROW(haze::ResultStopRequested());
+            s32 waiter_idx = -1;
+            const Waiter waiters[] = {
+                waiterForUEvent(std::addressof(m_ctrl_stop_event)),
+                waiterForEvent(comp_event),
+            };
+
+            const Result wait_rc = waitObjects(std::addressof(waiter_idx), waiters, 2, armTicksToNs(deadline - now));
+            R_UNLESS(R_SUCCEEDED(wait_rc), wait_rc);
+            if (waiter_idx == 0) {
+                R_THROW(haze::ResultStopRequested());
+            }
+
+            R_TRY(eventClear(comp_event));
+
+            UsbDsReportData report_data{};
+            if (in) {
+                R_TRY(usbDsInterface_GetCtrlInReportData(m_interface, std::addressof(report_data)));
+            } else {
+                R_TRY(usbDsInterface_GetCtrlOutReportData(m_interface, std::addressof(report_data)));
+            }
+
+            u32 requested_size = 0;
+            u32 transferred_size = 0;
+            const Result parse_rc = usbDsParseReportData(std::addressof(report_data), urb_id, std::addressof(requested_size), std::addressof(transferred_size));
+            if (parse_rc.GetValue() == MAKERESULT(Module_Libnx, LibnxError_NotFound)) {
+                /* Earlier timed-out EP0 URB finished late; continue waiting for ours. */
+                continue;
+            }
+            R_TRY(parse_rc);
+
+            if (!in && size > 0) {
+                armDCacheFlush(buffer, size);
+            }
+            if (out_transferred_size) {
+                *out_transferred_size = transferred_size;
+            }
+            R_SUCCEED();
         }
-
-        R_TRY(eventClear(comp_event));
-
-        UsbDsReportData report_data{};
-        if (in) {
-            R_TRY(usbDsInterface_GetCtrlInReportData(m_interface, std::addressof(report_data)));
-        } else {
-            R_TRY(usbDsInterface_GetCtrlOutReportData(m_interface, std::addressof(report_data)));
-        }
-
-        u32 requested_size = 0;
-        u32 transferred_size = 0;
-        R_TRY(usbDsParseReportData(std::addressof(report_data), urb_id, std::addressof(requested_size), std::addressof(transferred_size)));
-
-        if (!in && size > 0) {
-            armDCacheFlush(buffer, size);
-        }
-        if (out_transferred_size) {
-            *out_transferred_size = transferred_size;
-        }
-        R_SUCCEED();
     }
 
     void UsbSession::HandleSetupPacket() {
@@ -378,6 +406,7 @@ namespace haze {
         switch (setup.bRequest) {
             case MtpClassRequest_GetDeviceStatus: {
                 if (setup.bRequestType != CtrlReqTypeClassInterfaceIn ||
+                    setup.wValue != 0 ||
                     setup.wLength < sizeof(MtpDeviceStatusData)) {
                     log_write("CtrlThread: invalid GetDeviceStatus request, stalling EP0\n");
                     R_DISCARD(usbDsInterface_StallCtrl(m_interface));
@@ -389,7 +418,7 @@ namespace haze {
                     .length = sizeof(MtpDeviceStatusData),
                     .code   = static_cast<u16>(busy ? PtpResponseCode_DeviceBusy : PtpResponseCode_Ok),
                 };
-                const u32 xfer_size = std::min<u32>(sizeof(status), setup.wLength);
+                constexpr u32 xfer_size = sizeof(status);
                 std::memcpy(g_ctrl_buffer, std::addressof(status), xfer_size);
 
                 u32 transferred = 0;
@@ -401,11 +430,15 @@ namespace haze {
                 } else {
                     log_write("CtrlThread: GetDeviceStatus code=0x%04x rc=0x%08x transferred=%u\n",
                         status.code, xfer_rc.GetValue(), transferred);
+                    if (!haze::ResultStopRequested::Includes(xfer_rc)) {
+                        R_DISCARD(usbDsInterface_StallCtrl(m_interface));
+                    }
                 }
                 break;
             }
             case MtpClassRequest_Cancel: {
                 if (setup.bRequestType != CtrlReqTypeClassInterfaceOut ||
+                    setup.wValue != 0 ||
                     setup.wLength < sizeof(MtpCancelRequestData) ||
                     setup.wLength > sizeof(g_ctrl_buffer)) {
                     log_write("CtrlThread: invalid Cancel request, stalling EP0\n");
@@ -418,14 +451,22 @@ namespace haze {
                 if (R_FAILED(xfer_rc) || transferred < sizeof(MtpCancelRequestData)) {
                     log_write("CtrlThread: Cancel OUT transfer failed: rc=0x%08x transferred=%u\n",
                         xfer_rc.GetValue(), transferred);
-                    R_DISCARD(usbDsInterface_StallCtrl(m_interface));
+                    if (!haze::ResultStopRequested::Includes(xfer_rc)) {
+                        R_DISCARD(usbDsInterface_StallCtrl(m_interface));
+                    }
                     return;
                 }
 
                 MtpCancelRequestData cancel_data{};
                 std::memcpy(std::addressof(cancel_data), g_ctrl_buffer, sizeof(cancel_data));
-                m_cancel_transaction_id.store(cancel_data.transaction_id, std::memory_order_release);
-                m_cancel_requested.store(true, std::memory_order_release);
+                if (cancel_data.cancellation_code != PtpEventCode_CancelTransaction) {
+                    log_write("CtrlThread: invalid Cancel code=0x%04x trans_id=0x%08x, stalling EP0\n",
+                        cancel_data.cancellation_code, cancel_data.transaction_id);
+                    R_DISCARD(usbDsInterface_StallCtrl(m_interface));
+                    return;
+                }
+
+                m_cancel_epoch.fetch_add(1, std::memory_order_acq_rel);
 
                 const Result status_rc = this->CtrlTransfer(true, g_ctrl_buffer, 0, nullptr);
                 log_write("CtrlThread: Cancel code=0x%04x trans_id=0x%08x status_rc=0x%08x\n",
@@ -435,6 +476,7 @@ namespace haze {
             }
             case MtpClassRequest_DeviceReset: {
                 if (setup.bRequestType != CtrlReqTypeClassInterfaceOut ||
+                    setup.wValue != 0 ||
                     setup.wLength != 0) {
                     log_write("CtrlThread: invalid DeviceReset request, stalling EP0\n");
                     R_DISCARD(usbDsInterface_StallCtrl(m_interface));
@@ -442,7 +484,7 @@ namespace haze {
                 }
 
                 log_write("CtrlThread: DeviceReset received\n");
-                m_reset_requested.store(true, std::memory_order_release);
+                m_reset_epoch.fetch_add(1, std::memory_order_acq_rel);
 
                 const Result ack_rc = this->CtrlTransfer(true, g_ctrl_buffer, 0, nullptr);
                 log_write("CtrlThread: DeviceReset 0-byte CtrlIn status ACK rc=0x%08x\n", ack_rc.GetValue());
