@@ -173,6 +173,7 @@ namespace haze {
     }
 
     Result UsbSession::Initialize(const UsbCommsInterfaceInfo *info, u16 id_vendor, u16 id_product) {
+        ueventCreate(std::addressof(m_ctrl_event), false);
         R_TRY(usbDsInitialize());
 
         if (hosversionAtLeast(5, 0, 0)) {
@@ -269,6 +270,7 @@ namespace haze {
 
         m_cancel_epoch.Reset();
         m_reset_epoch.Reset();
+        ueventClear(std::addressof(m_ctrl_event));
         m_interface = nullptr;
         std::fill(std::begin(m_endpoints), std::end(m_endpoints), nullptr);
         usbDsExit();
@@ -277,6 +279,7 @@ namespace haze {
     Result UsbSession::StartCtrlThread() {
         m_cancel_epoch.Reset();
         m_reset_epoch.Reset();
+        ueventClear(std::addressof(m_ctrl_event));
 
         ueventCreate(std::addressof(m_ctrl_stop_event), false);
         R_TRY(sphaira::utils::CreateThread(std::addressof(m_ctrl_thread), CtrlThreadFunc, this, 32 * 1024, sphaira::utils::MtpCtrlThreadPriority));
@@ -445,12 +448,13 @@ namespace haze {
             return;
         }
 
+        /* The pending transfer, if any, is cancelled by its own thread. */
         m_cancel_epoch.Signal();
+        ueventSignal(std::addressof(m_ctrl_event));
 
         const Result status_rc = this->CtrlStatusStage(true);
         log_write("CtrlThread: Cancel code=0x%04x trans_id=0x%08x status_rc=0x%08x\n",
             cancel_data.cancellation_code, cancel_data.transaction_id, status_rc.GetValue());
-        this->CancelBulkTransfers();
     }
 
     void UsbSession::HandleDeviceReset(const UsbCtrlRequest &setup) {
@@ -464,11 +468,10 @@ namespace haze {
 
         log_write("CtrlThread: DeviceReset received\n");
         m_reset_epoch.Signal();
+        ueventSignal(std::addressof(m_ctrl_event));
 
         const Result ack_rc = this->CtrlStatusStage(true);
         log_write("CtrlThread: DeviceReset 0-byte CtrlIn status ACK rc=0x%08x\n", ack_rc.GetValue());
-
-        this->CancelBulkTransfers();
     }
 
     void UsbSession::HandleSetupPacket() {
@@ -514,9 +517,24 @@ namespace haze {
         R_RETURN(usbDsEndpoint_Cancel(m_endpoints[ep]));
     }
 
-    void UsbSession::CancelBulkTransfers() {
-        R_DISCARD(this->CancelEndpoint(UsbSessionEndpoint_Read));
-        R_DISCARD(this->CancelEndpoint(UsbSessionEndpoint_Write));
+    void UsbSession::ClearControlEvent() {
+        /* Signal again if a new request came in meanwhile. */
+        ueventClear(std::addressof(m_ctrl_event));
+        if (this->IsCancelRequested() || this->IsResetRequested()) {
+            ueventSignal(std::addressof(m_ctrl_event));
+        }
+    }
+
+    u32 UsbSession::GetMaxPacketSize() const {
+        UsbDeviceSpeed speed;
+        if (hosversionAtLeast(8, 0, 0) && R_SUCCEEDED(usbDsGetSpeed(std::addressof(speed)))) {
+            switch (speed) {
+                case UsbDeviceSpeed_Super: return PtpUsbBulkSuperSpeedMaxPacketLength;
+                case UsbDeviceSpeed_Full:  return PtpUsbBulkFullSpeedMaxPacketLength;
+                default: break;
+            }
+        }
+        return PtpUsbBulkHighSpeedMaxPacketLength;
     }
 
     bool UsbSession::GetConfigured() const {

@@ -64,6 +64,8 @@ namespace haze {
             Thread m_ctrl_thread{};
             bool m_ctrl_thread_running{};
             UEvent m_ctrl_stop_event{};
+            /* Signaled while a cancel or reset is pending. */
+            UEvent m_ctrl_event{};
             ControlEpoch m_cancel_epoch{};
             ControlEpoch m_reset_epoch{};
         private:
@@ -92,7 +94,9 @@ namespace haze {
             Result TransferAsync(UsbSessionEndpoint ep, void *buffer, u32 size, u32 *out_urb_id);
             Result GetTransferResult(UsbSessionEndpoint ep, u32 urb_id, u32 *out_transferred_size);
             Result CancelEndpoint(UsbSessionEndpoint ep);
-            void CancelBulkTransfers();
+            u32 GetMaxPacketSize() const;
+            UEvent *GetControlEvent() { return std::addressof(m_ctrl_event); }
+            void ClearControlEvent();
 
             u32 GetCancelEpoch() const { return m_cancel_epoch.Get(); }
             u32 GetResetEpoch() const { return m_reset_epoch.Get(); }

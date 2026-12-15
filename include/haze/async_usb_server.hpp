@@ -20,11 +20,18 @@
 
 namespace haze {
 
+    /* The USB transfer failed, or the host cancelled or reset it. */
+    bool IsTransportFailure(Result rc);
+
     class AsyncUsbServer final {
         private:
             EventReactor *m_reactor;
             mutable u32 m_observed_cancel_epoch{0};
             mutable u32 m_observed_reset_epoch{0};
+            /* Cached per connection. */
+            mutable u32 m_max_packet_size{0};
+            /* Set after a successful transfer. */
+            mutable bool m_configured{false};
         public:
             constexpr explicit AsyncUsbServer() : m_reactor() { /* ... */ }
 
@@ -45,6 +52,9 @@ namespace haze {
 
             void ClearCancelRequest() const;
             void ClearResetRequest() const;
+
+            /* Bulk wMaxPacketSize at the current speed. */
+            u32 GetMaxPacketSize() const;
     };
 
 }
