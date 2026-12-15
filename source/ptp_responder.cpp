@@ -153,6 +153,14 @@ namespace haze {
                 log_write("Filesystem error: 0x%08x\n", R_CURRENT_RESULT.GetValue());
                 R_TRY(this->WriteResponse(PtpResponseCode_GeneralError));
             }
+            R_CATCH_ALL() {
+                /* Report the error, unless the transfer itself failed. */
+                if (IsTransportFailure(R_CURRENT_RESULT)) {
+                    R_THROW(R_CURRENT_RESULT);
+                }
+                log_write("Error: 0x%08x\n", R_CURRENT_RESULT.GetValue());
+                R_TRY(this->WriteResponse(PtpResponseCode_GeneralError));
+            }
         } R_END_TRY_CATCH;
 
         R_SUCCEED();

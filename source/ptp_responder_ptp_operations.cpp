@@ -197,29 +197,19 @@ namespace haze {
         /* Ensure we maintain a clean state on exit. */
         ON_SCOPE_EXIT { Fs(obj).CloseDirectory(std::addressof(dir)); };
 
-        /* Count how many entries are in the directory. */
-        s64 entry_count = 0;
-        R_TRY(Fs(obj).GetDirectoryEntryCount(std::addressof(dir), std::addressof(entry_count)));
-
-        /* Begin writing. */
-        R_TRY(db.AddDataHeader(m_request_header, sizeof(u32) + (entry_count * sizeof(u32))));
-        R_TRY(db.Add(static_cast<u32>(entry_count)));
-
-        /* Enumerate the directory, writing results to the data builder as we progress. */
-        /* TODO: How should we handle the directory contents changing during enumeration? */
-        /* Is this even feasible to handle? */
+        /* Create every handle before sending, so that a failure can still be reported. */
+        std::vector<u32> handles;
         while (true) {
             /* Get the next batch. */
             s64 read_count = 0;
             R_TRY(Fs(obj).ReadDirectory(std::addressof(dir), std::addressof(read_count), DirectoryReadSize, m_buffers->file_system_entry_buffer));
 
-            /* Write to output. */
             for (s64 i = 0; i < read_count; i++) {
                 const char *name = m_buffers->file_system_entry_buffer[i].name;
                 u32 handle;
 
                 R_TRY(m_object_database.CreateAndRegisterObjectId(obj->GetName(), name, obj->GetObjectId(), obj->GetStorageId(), std::addressof(handle)));
-                R_TRY(db.Add(handle));
+                handles.push_back(handle);
             }
 
             /* If we read fewer than the batch size, we're done. */
@@ -228,11 +218,13 @@ namespace haze {
             }
         }
 
-        /* Flush the data response. */
+        /* Write the handles. */
+        R_TRY(db.AddDataHeader(m_request_header, sizeof(u32) + (handles.size() * sizeof(u32))));
+        R_TRY(db.AddArray(handles.data(), handles.size()));
         R_TRY(db.Commit());
 
         /* Write the success response. */
-        log_write("Returning %ld object handles\n", entry_count);
+        log_write("Returning %zu object handles\n", handles.size());
         R_RETURN(this->WriteResponse(PtpResponseCode_Ok));
     }
 
@@ -361,7 +353,7 @@ namespace haze {
         WriteCallbackFile(CallbackType_ReadBegin, obj->GetName());
         ON_SCOPE_EXIT { WriteCallbackFile(CallbackType_ReadEnd, obj->GetName()); };
 
-        R_TRY(sphaira::thread::Transfer(file_size,
+        const Result transfer_rc = sphaira::thread::Transfer(file_size,
             [this, &file, &obj](void* data, s64 off, s64 size, u64* bytes_read) -> Result {
                 /* Get the next batch. */
                 R_TRY(Fs(obj).ReadFile(std::addressof(file), off, data, size, bytes_read));
@@ -373,7 +365,14 @@ namespace haze {
                 WriteCallbackProgress(CallbackType_ReadProgress, off, size);
                 R_SUCCEED();
             }, sphaira::thread::BUFFER_SIZE_READ, sphaira::thread::Mode::SingleThreadedIfSmaller, sphaira::utils::DefaultThreadPriority, sphaira::utils::MtpIoThreadPriority
-        ));
+        );
+        if (R_FAILED(transfer_rc)) {
+            /* End the data phase before the error response. */
+            if (!IsTransportFailure(transfer_rc)) {
+                R_TRY(db.Commit());
+            }
+            R_RETURN(transfer_rc);
+        }
 
         /* Flush the data response. */
         R_TRY(db.Commit());
@@ -484,22 +483,13 @@ namespace haze {
         R_UNLESS(data_header.code == m_request_header.code,         haze::ResultOperationNotSupported());
         R_UNLESS(data_header.trans_id == m_request_header.trans_id, haze::ResultOperationNotSupported());
 
+        /* Drain the data phase, unless the transfer itself failed. */
         bool finalized = false;
         auto drain_recoverable = [&](Result err) -> Result {
-            R_TRY_CATCH(err) {
-                R_CATCH_MODULE(fs) {
-                    if (!finalized) {
-                        finalized = true;
-                        R_TRY(dp.Finalize());
-                    }
-                }
-                R_CATCH(haze::ResultInvalidObjectId, haze::ResultInvalidArgument, haze::ResultDeviceBusy) {
-                    if (!finalized) {
-                        finalized = true;
-                        R_TRY(dp.Finalize());
-                    }
-                }
-            } R_END_TRY_CATCH;
+            if (!finalized && !IsTransportFailure(err)) {
+                finalized = true;
+                R_TRY(dp.Finalize());
+            }
             R_RETURN(err);
         };
 
