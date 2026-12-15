@@ -71,6 +71,7 @@ namespace haze {
 
             /* Register the root storages. */
             m_object_database.RegisterObject(object, storage_id);
+            object->SetType(FileAttrType_DIR);
         }
 
         WriteCallbackSession(CallbackType_OpenSession);
@@ -205,11 +206,15 @@ namespace haze {
             R_TRY(Fs(obj).ReadDirectory(std::addressof(dir), std::addressof(read_count), DirectoryReadSize, m_buffers->file_system_entry_buffer));
 
             for (s64 i = 0; i < read_count; i++) {
-                const char *name = m_buffers->file_system_entry_buffer[i].name;
-                u32 handle;
+                const auto &entry = m_buffers->file_system_entry_buffer[i];
 
-                R_TRY(m_object_database.CreateAndRegisterObjectId(obj->GetName(), name, obj->GetObjectId(), obj->GetStorageId(), std::addressof(handle)));
-                handles.push_back(handle);
+                PtpObject *child;
+                R_TRY(m_object_database.CreateOrFindObject(obj->GetName(), entry.name, obj->GetObjectId(), obj->GetStorageId(), std::addressof(child)));
+                m_object_database.RegisterObject(child);
+                if (entry.has_type) {
+                    child->SetType(entry.type);
+                }
+                handles.push_back(child->GetObjectId());
             }
 
             /* If we read fewer than the batch size, we're done. */
@@ -455,11 +460,13 @@ namespace haze {
         /* Create the object on the filesystem. */
         if (info.object_format == PtpObjectFormatCode_Association) {
             R_TRY(Fs(obj).CreateDirectory(obj->GetName()));
+            obj->SetType(FileAttrType_DIR);
             WriteCallbackFile(CallbackType_CreateFolder, obj->GetName());
             m_send_object_id = 0;
         } else {
             /* The size is 0xFFFFFFFF past 4 GiB. */
             R_TRY(Fs(obj).CreateFile(obj->GetName(), info.object_compressed_size));
+            obj->SetType(FileAttrType_FILE);
             WriteCallbackFile(CallbackType_CreateFile, obj->GetName());
             m_send_object_id = new_object_info.object_id;
         }
