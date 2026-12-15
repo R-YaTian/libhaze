@@ -45,7 +45,7 @@ namespace haze {
     class PtpDataBuilder final {
         private:
             AsyncUsbServer *m_server;
-            u32 m_transmitted_size;
+            u64 m_transmitted_size;
             u32 m_offset;
             u8 *m_data;
             bool m_disabled;
@@ -71,9 +71,8 @@ namespace haze {
                     R_TRY(this->Flush());
                 }
 
-                // todo: this needs to handle USB 3.0 packet size.
-                if (util::IsAligned(m_transmitted_size, PtpUsbBulkHighSpeedMaxPacketLength)) {
-                    /* If the transmission size was a multiple of wMaxPacketSize, send a zero length packet. */
+                /* If the transmission size was a multiple of wMaxPacketSize, send a zero length packet. */
+                if (!m_disabled && util::IsAligned(m_transmitted_size, m_server->GetMaxPacketSize())) {
                     R_TRY(this->Flush());
                 }
 
@@ -109,8 +108,10 @@ namespace haze {
                 R_RETURN(this->AddBuffer(bytes, sizeof(T)));
             }
 
-            Result AddDataHeader(PtpUsbBulkContainer &request, u32 data_size) {
-                R_TRY(this->Add<u32>(PtpUsbBulkHeaderLength + data_size));
+            Result AddDataHeader(PtpUsbBulkContainer &request, u64 data_size) {
+                /* 0xFFFFFFFF if the size does not fit. */
+                const u64 length = PtpUsbBulkHeaderLength + data_size;
+                R_TRY(this->Add<u32>(length < 0xFFFFFFFF ? static_cast<u32>(length) : 0xFFFFFFFF));
                 R_TRY(this->Add<u16>(PtpUsbBulkContainerType_Data));
                 R_TRY(this->Add<u16>(request.code));
                 R_TRY(this->Add<u32>(request.trans_id));
@@ -132,7 +133,7 @@ namespace haze {
                 HAZE_ASSERT(m_offset == 0 && m_transmitted_size == 0);
 
                 /* Declare how many bytes the data will require to write. */
-                u32 data_size = 0;
+                u64 data_size = 0;
                 {
                     /* Temporarily disable writing to calculate the size.*/
                     m_disabled = true;
