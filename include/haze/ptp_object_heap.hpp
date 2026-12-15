@@ -21,27 +21,22 @@ namespace haze {
 
     /* This simple linear allocator implementation allows us to rapidly reclaim the entire object graph. */
     /* This is critical for maintaining interactivity when a session is closed. */
+    /* A new block is allocated when the current one is full. */
     class PtpObjectHeap {
         private:
-            static constexpr size_t NumHeapBlocks = 2;
+            static constexpr size_t MaxHeapBlocks = 64;
         private:
-            void *m_heap_blocks[NumHeapBlocks];
+            void *m_heap_blocks[MaxHeapBlocks];
             void *m_next_address;
             u32 m_heap_block_size;
             u32 m_current_heap_block;
+            u32 m_num_heap_blocks;
+            u32 m_max_heap_blocks;
         public:
-            constexpr explicit PtpObjectHeap() : m_heap_blocks(), m_next_address(), m_heap_block_size(), m_current_heap_block() { /* ... */ }
+            constexpr explicit PtpObjectHeap() : m_heap_blocks(), m_next_address(), m_heap_block_size(), m_current_heap_block(), m_num_heap_blocks(), m_max_heap_blocks() { /* ... */ }
 
             void Initialize();
             void Finalize();
-        public:
-            constexpr size_t GetTotalSize() const {
-                return m_heap_block_size * NumHeapBlocks;
-            }
-
-            constexpr size_t GetUsedSize() const {
-                return (m_heap_block_size * m_current_heap_block) + this->GetNextAddress() - this->GetFirstAddress();
-            }
         private:
             constexpr u8 *GetNextAddress()  const { return static_cast<u8 *>(m_next_address); }
             constexpr u8 *GetFirstAddress() const { return static_cast<u8 *>(m_heap_blocks[m_current_heap_block]); }
@@ -68,14 +63,7 @@ namespace haze {
                 return true;
             }
 
-            constexpr bool AdvanceToNextBlock() {
-                if (m_current_heap_block < NumHeapBlocks - 1) {
-                    m_next_address = m_heap_blocks[++m_current_heap_block];
-                    return true;
-                }
-
-                return false;
-            }
+            bool AdvanceToNextBlock();
 
             constexpr void *AllocateFromCurrentBlock(size_t n) {
                 void *result = this->GetNextAddress();
@@ -86,7 +74,7 @@ namespace haze {
             }
         public:
             template <typename T = void>
-            constexpr T *Allocate(size_t n) {
+            T *Allocate(size_t n) {
                 /* Check for overflow in alignment. */
                 if (!util::CanAddWithoutOverflow(n, alignof(u64) - 1)) {
                     return nullptr;
