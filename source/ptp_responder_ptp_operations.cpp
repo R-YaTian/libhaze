@@ -458,7 +458,8 @@ namespace haze {
             WriteCallbackFile(CallbackType_CreateFolder, obj->GetName());
             m_send_object_id = 0;
         } else {
-            R_TRY(Fs(obj).CreateFile(obj->GetName(), 0));
+            /* The size is 0xFFFFFFFF past 4 GiB. */
+            R_TRY(Fs(obj).CreateFile(obj->GetName(), info.object_compressed_size));
             WriteCallbackFile(CallbackType_CreateFile, obj->GetName());
             m_send_object_id = new_object_info.object_id;
         }
@@ -591,10 +592,10 @@ namespace haze {
             }, sphaira::thread::BUFFER_SIZE_WRITE, sphaira::thread::Mode::MultiThreaded, sphaira::utils::MtpIoThreadPriority, sphaira::utils::DefaultThreadPriority
         );
         if (R_FAILED(transfer_rc)) {
-            if (file_open && offset < expected_file_size) {
-                R_DISCARD(Fs(obj).SetFileSize(std::addressof(file), offset));
-            }
+            /* Remove the partial file. */
             close_file();
+            R_DISCARD(Fs(obj).DeleteFile(obj->GetName()));
+            m_object_database.UnregisterObject(obj);
             R_RETURN(drain_recoverable(transfer_rc));
         }
 
