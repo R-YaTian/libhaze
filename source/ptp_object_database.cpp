@@ -141,6 +141,53 @@ namespace haze {
         R_SUCCEED();
     }
 
+    void PtpObjectDatabase::RenameChildren(const char *old_name, const char *new_name) {
+        /* Children share the folder's prefix, so they are adjacent in the name tree. */
+        const size_t old_name_len = util::Strlen(old_name);
+        std::string prefix{old_name};
+        prefix += '/';
+
+        std::vector<PtpObject *> children;
+        for (auto it = m_name_tree.nfind_key(prefix.c_str()); it != m_name_tree.end(); ++it) {
+            if (strncasecmp(it->GetName(), prefix.c_str(), prefix.size())) {
+                break;
+            }
+            children.push_back(std::addressof(*it));
+        }
+
+        for (auto *child : children) {
+            const u32 object_id = child->GetObjectId();
+            this->UnregisterObject(child);
+
+            /* Out of memory: the host finds it again when listing the folder. */
+            PtpObject *renamed;
+            if (R_FAILED(this->CreateOrFindObject(new_name, child->GetName() + old_name_len + 1, child->GetParentId(), child->GetStorageId(), std::addressof(renamed)))) {
+                continue;
+            }
+            if (renamed->GetIsRegistered()) {
+                this->UnregisterObject(renamed);
+            }
+            this->RegisterObject(renamed, object_id);
+        }
+    }
+
+    void PtpObjectDatabase::UnregisterChildren(const char *name) {
+        std::string prefix{name};
+        prefix += '/';
+
+        std::vector<PtpObject *> children;
+        for (auto it = m_name_tree.nfind_key(prefix.c_str()); it != m_name_tree.end(); ++it) {
+            if (strncasecmp(it->GetName(), prefix.c_str(), prefix.size())) {
+                break;
+            }
+            children.push_back(std::addressof(*it));
+        }
+
+        for (auto *child : children) {
+            this->UnregisterObject(child);
+        }
+    }
+
     PtpObject *PtpObjectDatabase::GetObjectById(u32 object_id) {
         /* Find in ID mapping. */
         if (auto it = m_object_id_tree.find_key(object_id); it != m_object_id_tree.end()) {

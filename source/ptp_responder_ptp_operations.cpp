@@ -644,7 +644,10 @@ namespace haze {
             R_TRY(Fs(obj).DeleteFile(obj->GetName()));
         }
 
-        /* Remove the object from the database. */
+        /* Remove the object and its children from the database. */
+        if (entry_type == FileAttrType_DIR) {
+            m_object_database.UnregisterChildren(obj->GetName());
+        }
         m_object_database.DeleteObject(obj);
 
         /* Write the success response. */
