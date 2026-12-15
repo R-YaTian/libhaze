@@ -513,6 +513,10 @@ namespace haze {
         const bool contains_slashes = std::strchr(m_buffers->filename_string_buffer, '/') != nullptr;
         R_UNLESS(!is_empty && !contains_slashes, haze::ResultInvalidPropertyValue());
 
+        /* Unregister the old object first, so that a case-only rename does not find it. */
+        m_object_database.UnregisterObject(obj);
+        auto restore_guard = SCOPE_GUARD { m_object_database.RegisterObject(obj, object_id); };
+
         /* Add a new object in the database with the new name. */
         PtpObject *newobj;
         {
@@ -527,9 +531,10 @@ namespace haze {
             R_TRY(m_object_database.CreateOrFindObject(obj->GetName(), m_buffers->filename_string_buffer, obj->GetParentId(), obj->GetStorageId(), std::addressof(newobj)));
         }
 
+        FileAttrType entry_type;
         {
             /* Ensure we maintain a clean state on failure. */
-            ON_RESULT_FAILURE {
+            auto new_guard = SCOPE_GUARD {
                 if (!newobj->GetIsRegistered()) {
                     /* Only delete if the object was not registered. */
                     /* Otherwise, we would remove an object that still exists. */
@@ -538,7 +543,6 @@ namespace haze {
             };
 
             /* Get the old object type. */
-            FileAttrType entry_type;
             R_TRY(Fs(obj).GetEntryType(obj->GetName(), std::addressof(entry_type)));
 
             /* Attempt to rename the object on the filesystem. */
@@ -549,12 +553,20 @@ namespace haze {
                 R_TRY(Fs(obj).RenameFile(obj->GetName(), newobj->GetName()));
                 WriteCallbackRename(CallbackType_RenameFile, obj->GetName(), newobj->GetName());
             }
+
+            new_guard.Cancel();
+        }
+        restore_guard.Cancel();
+
+        /* Rename the children of a folder. */
+        if (entry_type == FileAttrType_DIR) {
+            m_object_database.RenameChildren(obj->GetName(), newobj->GetName());
         }
 
-        /* Unregister and free the old object. */
-        m_object_database.DeleteObject(obj);
-
-        /* Register the new object. */
+        /* Register the new object, replacing a stale one of that name. */
+        if (newobj->GetIsRegistered()) {
+            m_object_database.UnregisterObject(newobj);
+        }
         m_object_database.RegisterObject(newobj, object_id);
 
         /* Write the success response. */

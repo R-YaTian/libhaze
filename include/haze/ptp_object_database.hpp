@@ -101,6 +101,12 @@ namespace haze {
             void DeleteObject(PtpObject *obj);
 
             Result CreateAndRegisterObjectId(const char *parent_name, const char *name, u32 parent_id, u32 storage_id, u32 *out_object_id);
+
+            /* Renames the children of a renamed folder, keeping their IDs. */
+            void RenameChildren(const char *old_name, const char *new_name);
+
+            /* Unregisters the children of a deleted folder. */
+            void UnregisterChildren(const char *name);
         public:
             PtpObject *GetObjectById(u32 object_id);
             PtpObject *GetObjectByName(const char *name);
