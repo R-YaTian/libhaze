@@ -28,12 +28,18 @@ namespace haze {
             u32 m_parent_id;
             u32 m_object_id;
             u32 m_storage_id;
+            /* FileAttrType, or UnknownType. */
+            u8 m_type;
             char m_name[];
         public:
             const char *GetName()  const { return m_name; }
             u32 GetParentId()      const { return m_parent_id; }
             u32 GetObjectId()      const { return m_object_id; }
             u32 GetStorageId()      const { return m_storage_id; }
+            bool HasType()          const { return m_type != UnknownType; }
+            FileAttrType GetType()  const { return static_cast<FileAttrType>(m_type); }
+            void SetType(FileAttrType type) { m_type = type; }
+            static constexpr u8 UnknownType = 0xFF;
         public:
             bool GetIsRegistered() const { return m_object_id != 0; }
             void Register(u32 object_id) { m_object_id = object_id; }

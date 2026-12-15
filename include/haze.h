@@ -74,6 +74,9 @@ struct FileAttr {
 
 struct DirEntry {
     char name[FS_MAX_PATH]{};
+    // set if the filesystem gives the type with the name.
+    bool has_type{};
+    FileAttrType type{};
 };
 
 struct File {

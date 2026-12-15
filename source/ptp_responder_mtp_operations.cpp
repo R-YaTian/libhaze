@@ -144,9 +144,15 @@ namespace haze {
         R_UNLESS(obj != nullptr, haze::ResultInvalidObjectId());
         log_write("Writing properties for object %u (%s)\n", object_id, obj->GetName());
 
-        /* Get the file attr upfront. */
+        /* Get the file attr upfront, if needed. */
         FileAttr file_attr{};
-        R_TRY(Fs(obj).GetEntryAttributes(obj->GetName(), std::addressof(file_attr)));
+        if (property_code == PtpObjectPropertyCode_ObjectSize || property_code == PtpObjectPropertyCode_DateCreated ||
+            property_code == PtpObjectPropertyCode_DateModified || !obj->HasType()) {
+            R_TRY(Fs(obj).GetEntryAttributes(obj->GetName(), std::addressof(file_attr)));
+            obj->SetType(file_attr.type);
+        } else {
+            file_attr.type = obj->GetType();
+        }
 
         /* Begin writing the requested object property. */
         PtpDataBuilder db(m_buffers->usb_bulk_write_buffer, std::addressof(m_usb_server));
@@ -243,15 +249,21 @@ namespace haze {
         R_UNLESS(obj != nullptr, haze::ResultInvalidObjectId());
         log_write("Writing properties for object %u (%s)\n", object_id, obj->GetName());
 
-        /* Get the file attr upfront. */
-        FileAttr file_attr{};
-        R_TRY(Fs(obj).GetEntryAttributes(obj->GetName(), std::addressof(file_attr)));
-
         /* Define helper for determining if the property should be included. */
         const auto ShouldIncludeProperty = [&] (PtpObjectPropertyCode code) {
             /* If all properties were requested, or it was the requested property, we should include the property. */
             return property_code == -1 || code == property_code;
         };
+
+        /* Get the file attr upfront, if needed. */
+        FileAttr file_attr{};
+        if (ShouldIncludeProperty(PtpObjectPropertyCode_ObjectSize) || ShouldIncludeProperty(PtpObjectPropertyCode_DateCreated) ||
+            ShouldIncludeProperty(PtpObjectPropertyCode_DateModified) || !obj->HasType()) {
+            R_TRY(Fs(obj).GetEntryAttributes(obj->GetName(), std::addressof(file_attr)));
+            obj->SetType(file_attr.type);
+        } else {
+            file_attr.type = obj->GetType();
+        }
 
         /* Determine how many output elements we will report. */
         u32 num_output_elements = 0;
@@ -464,10 +476,12 @@ namespace haze {
         /* Create the object on the filesystem. */
         if (format_code == PtpObjectFormatCode_Association) {
             R_TRY(Fs(newobj).CreateDirectory(newobj->GetName()));
+            newobj->SetType(FileAttrType_DIR);
             WriteCallbackFile(CallbackType_CreateFolder, newobj->GetName());
             m_send_object_id = 0;
         } else {
             R_TRY(Fs(newobj).CreateFile(newobj->GetName(), prop_list.size));
+            newobj->SetType(FileAttrType_FILE);
             WriteCallbackFile(CallbackType_CreateFile, newobj->GetName());
             m_send_object_id = new_object_info.object_id;
         }
@@ -567,6 +581,7 @@ namespace haze {
         if (newobj->GetIsRegistered()) {
             m_object_database.UnregisterObject(newobj);
         }
+        newobj->SetType(entry_type);
         m_object_database.RegisterObject(newobj, object_id);
 
         /* Write the success response. */

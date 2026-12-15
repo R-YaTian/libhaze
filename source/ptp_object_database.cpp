@@ -75,6 +75,7 @@ namespace haze {
         object->m_parent_id = parent_id;
         object->m_storage_id = storage_id;
         object->m_object_id = 0;
+        object->m_type = PtpObject::UnknownType;
 
         /* Set output. */
         *out_object = object;
@@ -167,6 +168,7 @@ namespace haze {
             if (renamed->GetIsRegistered()) {
                 this->UnregisterObject(renamed);
             }
+            renamed->m_type = child->m_type;
             this->RegisterObject(renamed, object_id);
         }
     }
