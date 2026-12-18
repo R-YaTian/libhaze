@@ -94,6 +94,7 @@ namespace haze {
             Result GetObjectHandles(PtpDataParser &dp);
             Result GetObjectInfo(PtpDataParser &dp);
             Result GetObject(PtpDataParser &dp);
+            Result PrepareSendObject(u32 storage_id, u32 parent_object, u32 format_code, u64 size);
             Result SendObjectInfo(PtpDataParser &dp);
             Result SendObject(PtpDataParser &dp);
             Result DeleteObject(PtpDataParser &dp);

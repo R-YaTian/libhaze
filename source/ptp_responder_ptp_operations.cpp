@@ -20,6 +20,7 @@
 #include <haze/thread.hpp>
 #include "haze/threaded_file_transfer.hpp"
 #include <limits>
+#include <string_view>
 
 namespace haze {
 
@@ -388,7 +389,7 @@ namespace haze {
     }
 
     Result PtpResponder::SendObjectInfo(PtpDataParser &rdp) {
-        /* Prop list is reset on SendObjectInfo. */
+        m_send_object_id = 0;
         m_send_prop_list.reset();
 
         /* Get the storage ID and parent object and flush the request packet. */
@@ -430,50 +431,58 @@ namespace haze {
         R_TRY(dp.ReadString(m_buffers->keywords_string_buffer));
         R_TRY(dp.Finalize());
 
-        /* Rewrite requests for creating in storage directories. */
-        if (parent_object == PtpGetObjectHandles_RootParent) {
+        R_RETURN(this->PrepareSendObject(storage_id, parent_object, info.object_format, info.object_compressed_size));
+    }
+
+    Result PtpResponder::PrepareSendObject(u32 storage_id, u32 parent_object, u32 format_code, u64 size) {
+        /* Only a single child name may be created. */
+        const std::string_view name{m_buffers->filename_string_buffer};
+        R_UNLESS(!name.empty() && name != "." && name != ".." && name.find_first_of("/\\") == std::string_view::npos, haze::ResultInvalidPropertyValue());
+
+        /* Hosts may specify the root as zero or 0xffffffff. */
+        if (parent_object == 0 || parent_object == PtpGetObjectHandles_RootParent) {
             parent_object = storage_id;
         }
+        auto * const parent = m_object_database.GetObjectById(parent_object);
+        R_UNLESS(parent != nullptr, haze::ResultInvalidObjectId());
 
-        /* Check if we know about the parent object. If we don't, it's an error. */
-        auto * const parentobj = m_object_database.GetObjectById(parent_object);
-        R_UNLESS(parentobj != nullptr, haze::ResultInvalidObjectId());
-        log_write("Creating object %s in parent object %u (%s)\n", m_buffers->filename_string_buffer, parentobj->GetObjectId(), parentobj->GetName());
-
-        /* Make a new object with the intended name. */
-        PtpNewObjectInfo new_object_info;
-        new_object_info.storage_id       = parentobj->GetObjectId();
-        new_object_info.parent_object_id = parent_object == storage_id ? 0 : parent_object;
-
-        /* Create the object in the database. */
         PtpObject *obj;
-        R_TRY(m_object_database.CreateOrFindObject(parentobj->GetName(), m_buffers->filename_string_buffer, parentobj->GetObjectId(), parentobj->GetStorageId(), std::addressof(obj)));
-        log_write("Created object %s with temporary ID %u\n", obj->GetName(), obj->GetObjectId());
+        R_TRY(m_object_database.CreateOrFindObject(parent->GetName(), name.data(), parent_object, parent->GetStorageId(), std::addressof(obj)));
 
-        /* Ensure we maintain a clean state on failure. */
-        ON_RESULT_FAILURE { m_object_database.DeleteObject(obj); };
+        /* A failed create must not invalidate a handle from an earlier listing. */
+        const bool was_registered = obj->GetIsRegistered();
+        ON_RESULT_FAILURE {
+            if (!was_registered) {
+                m_object_database.DeleteObject(obj);
+            }
+        };
 
-        /* Register the object with a new ID. */
-        m_object_database.RegisterObject(obj);
-        new_object_info.object_id = obj->GetObjectId();
-
-        /* Create the object on the filesystem. */
-        if (info.object_format == PtpObjectFormatCode_Association) {
+        const bool folder = format_code == PtpObjectFormatCode_Association;
+        if (folder) {
             R_TRY(Fs(obj).CreateDirectory(obj->GetName()));
             obj->SetType(FileAttrType_DIR);
             WriteCallbackFile(CallbackType_CreateFolder, obj->GetName());
-            m_send_object_id = 0;
         } else {
-            /* The size is 0xFFFFFFFF past 4 GiB. */
-            R_TRY(Fs(obj).CreateFile(obj->GetName(), info.object_compressed_size));
+            R_TRY(Fs(obj).CreateFile(obj->GetName(), size));
             obj->SetType(FileAttrType_FILE);
             WriteCallbackFile(CallbackType_CreateFile, obj->GetName());
-            m_send_object_id = new_object_info.object_id;
         }
 
-        /* Write the success response. */
-        log_write("Created object %u (%s)\n", new_object_info.object_id, obj->GetName());
-        R_RETURN(this->WriteResponse(PtpResponseCode_Ok, new_object_info));
+        m_object_database.RegisterObject(obj);
+        const PtpNewObjectInfo info{
+            .storage_id = parent->GetStorageId(),
+            .parent_object_id = parent_object == parent->GetStorageId() ? 0 : parent_object,
+            .object_id = obj->GetObjectId(),
+        };
+        R_TRY(this->WriteResponse(PtpResponseCode_Ok, info));
+
+        if (!folder) {
+            m_send_object_id = obj->GetObjectId();
+            if (m_request_header.code == PtpOperationCode_MtpSendObjectPropList) {
+                m_send_prop_list = ObjectPropList{size};
+            }
+        }
+        R_SUCCEED();
     }
 
     Result PtpResponder::SendObject(PtpDataParser &rdp) {
