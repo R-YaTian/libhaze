@@ -435,7 +435,7 @@ namespace haze {
     }
 
     Result PtpResponder::PrepareSendObject(u32 storage_id, u32 parent_object, u32 format_code, u64 size) {
-        /* Only a single child name may be created. */
+        /* Only a single child name may be created or reused. */
         const std::string_view name{m_buffers->filename_string_buffer};
         R_UNLESS(!name.empty() && name != "." && name != ".." && name.find_first_of("/\\") == std::string_view::npos, haze::ResultInvalidPropertyValue());
 
@@ -459,9 +459,17 @@ namespace haze {
 
         const bool folder = format_code == PtpObjectFormatCode_Association;
         if (folder) {
-            R_TRY(Fs(obj).CreateDirectory(obj->GetName()));
+            const Result rc = Fs(obj).CreateDirectory(obj->GetName());
+            if (ams::fs::ResultPathAlreadyExists::Includes(rc)) {
+                /* Merge only real directories. A cached type may be stale. */
+                FileAttrType type;
+                R_TRY(Fs(obj).GetEntryType(obj->GetName(), std::addressof(type)));
+                R_UNLESS(type == FileAttrType_DIR, rc);
+            } else {
+                R_TRY(rc);
+                WriteCallbackFile(CallbackType_CreateFolder, obj->GetName());
+            }
             obj->SetType(FileAttrType_DIR);
-            WriteCallbackFile(CallbackType_CreateFolder, obj->GetName());
         } else {
             R_TRY(Fs(obj).CreateFile(obj->GetName(), size));
             obj->SetType(FileAttrType_FILE);
