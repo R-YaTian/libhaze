@@ -361,7 +361,8 @@ namespace haze {
     }
 
     Result PtpResponder::SendObjectPropList(PtpDataParser &rdp) {
-        /* Prop list is reset on SendObjectPropList. */
+        m_send_object_id = 0;
+        m_buffers->filename_string_buffer[0] = '\0';
         m_send_prop_list.reset();
 
         u32 storage_id;
@@ -377,16 +378,6 @@ namespace haze {
         R_TRY(rdp.Read(std::addressof(object_size_lsb)));
         R_TRY(rdp.Finalize());
         log_write("SendObjectPropList: storage_id=%u, parent_object=%u, format_code=%u, object_size=%u%08u\n", storage_id, parent_object, format_code, object_size_msb, object_size_lsb);
-
-        /* Rewrite requests for creating in storage directories. */
-        if (parent_object == PtpGetObjectHandles_RootParent) {
-            parent_object = storage_id;
-        }
-
-        /* Check if we know about the parent object. If we don't, it's an error. */
-        auto * const parentobj = m_object_database.GetObjectById(parent_object);
-        R_UNLESS(parentobj != nullptr, haze::ResultInvalidObjectId());
-        log_write("Creating new object in parent %u (%s)\n", parent_object, parentobj->GetName());
 
         PtpDataParser dp(m_buffers->usb_bulk_read_buffer, std::addressof(m_usb_server));
 
@@ -446,50 +437,8 @@ namespace haze {
         }
         R_TRY(dp.Finalize());
 
-        /* Ensure we can actually process the new name. */
-        const bool is_empty         = m_buffers->filename_string_buffer[0] == '\x00';
-        const bool contains_slashes = std::strchr(m_buffers->filename_string_buffer, '/') != nullptr;
-        R_UNLESS(!is_empty && !contains_slashes, haze::ResultInvalidPropertyValue());
-
-        /* Add a new object in the database with the new name. */
-        PtpObject *newobj;
-        R_TRY(m_object_database.CreateOrFindObject(parentobj->GetName(), m_buffers->filename_string_buffer, parentobj->GetObjectId(), parentobj->GetStorageId(), std::addressof(newobj)));
-        log_write("Created new object %u (%s)\n", newobj->GetObjectId(), newobj->GetName());
-
-        /* Create prop list. */
-        ObjectPropList prop_list{};
-        prop_list.size = ((u64)object_size_msb << 32) | object_size_lsb;
-        m_send_prop_list = prop_list;
-
-        /* Make a new object with the intended name. */
-        PtpNewObjectInfo new_object_info;
-        new_object_info.storage_id       = parentobj->GetObjectId();
-        new_object_info.parent_object_id = parent_object == storage_id ? 0 : parent_object;
-
-        /* Ensure we maintain a clean state on failure. */
-        ON_RESULT_FAILURE { m_object_database.DeleteObject(newobj); };
-
-        /* Register the object with a new ID. */
-        m_object_database.RegisterObject(newobj);
-        new_object_info.object_id = newobj->GetObjectId();
-
-        /* Create the object on the filesystem. */
-        if (format_code == PtpObjectFormatCode_Association) {
-            R_TRY(Fs(newobj).CreateDirectory(newobj->GetName()));
-            newobj->SetType(FileAttrType_DIR);
-            WriteCallbackFile(CallbackType_CreateFolder, newobj->GetName());
-            m_send_object_id = 0;
-        } else {
-            R_TRY(Fs(newobj).CreateFile(newobj->GetName(), prop_list.size));
-            newobj->SetType(FileAttrType_FILE);
-            WriteCallbackFile(CallbackType_CreateFile, newobj->GetName());
-            m_send_object_id = new_object_info.object_id;
-        }
-
-        /* Save prop list and return success. */
-        m_send_prop_list = prop_list;
-        log_write("Prepared to receive object %u (%s) of size %zu\n", new_object_info.object_id, newobj->GetName(), prop_list.size);
-        R_RETURN(this->WriteResponse(PtpResponseCode_Ok, new_object_info));
+        const u64 size = (static_cast<u64>(object_size_msb) << 32) | object_size_lsb;
+        R_RETURN(this->PrepareSendObject(storage_id, parent_object, format_code, size));
     }
 
     Result PtpResponder::SetObjectPropValue(PtpDataParser &rdp) {
